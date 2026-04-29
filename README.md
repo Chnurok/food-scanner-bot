@@ -1,34 +1,25 @@
 # Food Scanner Bot
 
+![Preview](assets/preview.svg)
+
 Telegram bot for analyzing food labels with vision AI.
 
 It can work from a product photo or a text query, and it can personalize the response using a saved health profile.
 
-## What it does
+## Why use it
 
-- reads product labels from photos
-- analyzes ingredients with Claude Vision
-- flags harmful additives and questionable ingredients
-- highlights useful parts of the composition when present
-- stores a simple user health profile to personalize advice
-- supports both photo-based and text-based analysis
+This is a practical consumer bot: point it at a label, get a short ingredient-focused breakdown, and shift the answer based on allergies, goals, or health context.
 
-## Features
+## Highlights
 
-- 📸 photo analysis
-- ✍️ text-based product lookup
-- 👤 health profile support
-- ⚠️ additive and ingredient warnings
+- 📸 reads product labels from photos
+- ✍️ supports text-based product lookup
+- 👤 stores a lightweight health profile
+- ⚠️ flags harmful additives and questionable ingredients
 - 🇷🇺 Russian-language UX
 - 🤖 Telegram-first flow
 
-## Requirements
-
-- Python 3.10+
-- Telegram bot token
-- Anthropic API key
-
-## Install
+## Quick start
 
 ```bash
 git clone https://github.com/Chnurok/food-scanner-bot.git
@@ -36,28 +27,17 @@ cd food-scanner-bot
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
+cp profiles.json.example profiles.json
+python3 bot.py
 ```
 
 ## Configuration
 
-Use environment variables:
-
 ```bash
-export TELEGRAM_BOT_TOKEN=your_bot_token
-export ANTHROPIC_API_KEY=your_anthropic_key
-export PROFILES_FILE=./profiles.json
-```
-
-Create the profile store from the example:
-
-```bash
-cp profiles.json.example profiles.json
-```
-
-## Run
-
-```bash
-python3 bot.py
+TELEGRAM_BOT_TOKEN=your_bot_token
+ANTHROPIC_API_KEY=your_anthropic_key
+PROFILES_FILE=./profiles.json
 ```
 
 ## User flow
@@ -68,17 +48,6 @@ python3 bot.py
 4. send a product label or product name
 5. receive a short ingredient-focused analysis
 
-## Health profile support
-
-The bot can save lightweight user context such as:
-
-- nutrition goals
-- allergies
-- health conditions
-- basic personal preferences
-
-That lets the answer shift from generic analysis to more personal recommendations.
-
 ## Example use cases
 
 - checking snack ingredients in a store
@@ -88,9 +57,9 @@ That lets the answer shift from generic analysis to more personal recommendation
 
 ## Notes
 
-- Responses depend on image quality and label readability.
-- This project is designed as a practical Telegram bot, not a medical device.
-- Health-related output should be treated as informational guidance, not diagnosis.
+- responses depend on image quality and label readability
+- this project is practical product guidance, not a medical device
+- health-related output should be treated as informational, not diagnostic
 
 ## License
 
