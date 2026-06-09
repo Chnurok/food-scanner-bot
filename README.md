@@ -16,6 +16,8 @@ This is a practical consumer bot: point it at a label, get a short ingredient-fo
 - ✍️ supports text-based product lookup
 - 👤 stores a lightweight health profile
 - ⚠️ flags harmful additives and questionable ingredients
+- 🛡️ safer runtime: startup config validation, API/network failure handling, Markdown fallback
+- 🧪 local pytest coverage for config, profile storage, and reply fallback behavior
 - 🇷🇺 Russian-language UX
 - 🤖 Telegram-first flow
 
@@ -37,8 +39,11 @@ python3 bot.py
 ```bash
 TELEGRAM_BOT_TOKEN=your_bot_token
 ANTHROPIC_API_KEY=your_anthropic_key
+ANTHROPIC_MODEL=claude-3-5-sonnet-20241022
 PROFILES_FILE=./profiles.json
 ```
+
+The bot now exits early with a clear configuration error if any required secret is missing.
 
 ## User flow
 
@@ -54,6 +59,19 @@ PROFILES_FILE=./profiles.json
 - evaluating additives quickly from a package photo
 - comparing processed foods for health-conscious users
 - building a more personalized nutrition assistant experience
+
+## Development and QA
+
+```bash
+pytest -q
+```
+
+What is covered today:
+
+- missing environment validation
+- broken `profiles.json` recovery
+- UTF-8 profile persistence
+- safe fallback when model output breaks Telegram Markdown parsing
 
 ## Notes
 

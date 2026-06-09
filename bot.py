@@ -1,93 +1,187 @@
 #!/usr/bin/env python3
-"""Food Analyzer Bot — анализ состава продуктов"""
+"""Food Analyzer Bot — анализ состава продуктов."""
 
-import logging, json, os, base64, httpx
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
-                           MessageHandler, filters, ContextTypes, ConversationHandler)
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
+from telegram.error import BadRequest
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    ConversationHandler,
+    MessageHandler,
+    filters,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-ADMIN_ID  = 250504825
 ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 PROFILES_FILE = os.environ.get("PROFILES_FILE", "./profiles.json")
+AI_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
 
 # ConversationHandler states
 ASK_NAME, ASK_AGE, ASK_GOALS, ASK_ALLERGIES, ASK_CONDITIONS = range(5)
 
-GOALS = ["🥗 Похудение", "💪 Набор массы", "❤️ Просто здоровье", "🩺 Диабет/сахар", "🫀 Давление", "🏃 Спорт"]
+GOALS = [
+    "🥗 Похудение",
+    "💪 Набор массы",
+    "❤️ Просто здоровье",
+    "🩺 Диабет/сахар",
+    "🫀 Давление",
+    "🏃 Спорт",
+]
 
-def load_profiles():
-    if os.path.exists(PROFILES_FILE):
-        with open(PROFILES_FILE) as f: return json.load(f)
-    return {}
 
-def save_profiles(p):
-    os.makedirs(os.path.dirname(PROFILES_FILE), exist_ok=True)
-    with open(PROFILES_FILE, "w") as f: json.dump(p, f, indent=2, ensure_ascii=False)
+@dataclass(frozen=True)
+class AppConfig:
+    bot_token: str
+    anthropic_key: str
+    profiles_path: Path
+    ai_model: str
 
-def get_profile(user_id):
-    return load_profiles().get(str(user_id))
 
-def save_profile(user_id, profile):
-    p = load_profiles()
-    p[str(user_id)] = profile
-    save_profiles(p)
+def get_config() -> AppConfig:
+    return AppConfig(
+        bot_token=BOT_TOKEN.strip(),
+        anthropic_key=ANTHROPIC_KEY.strip(),
+        profiles_path=Path(PROFILES_FILE),
+        ai_model=AI_MODEL.strip(),
+    )
 
-async def claude_analyze(prompt: str, image_data: bytes = None, mime: str = "image/jpeg") -> str:
-    content = []
+
+def validate_config(config: AppConfig) -> list[str]:
+    errors: list[str] = []
+    if not config.bot_token:
+        errors.append("TELEGRAM_BOT_TOKEN is required")
+    if not config.anthropic_key:
+        errors.append("ANTHROPIC_API_KEY is required")
+    if not config.ai_model:
+        errors.append("ANTHROPIC_MODEL is required")
+    return errors
+
+
+def load_profiles() -> dict[str, Any]:
+    path = get_config().profiles_path
+    if not path.exists():
+        return {}
+
+    try:
+        with path.open(encoding="utf-8") as file:
+            data = json.load(file)
+    except json.JSONDecodeError as exc:
+        logger.error("Profiles file is not valid JSON: %s", exc)
+        return {}
+
+    if not isinstance(data, dict):
+        logger.error("Profiles file must contain a JSON object at top level")
+        return {}
+
+    return data
+
+
+def save_profiles(profiles: dict[str, Any]) -> None:
+    path = get_config().profiles_path
+    if path.parent != Path(""):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as file:
+        json.dump(profiles, file, indent=2, ensure_ascii=False)
+
+
+def get_profile(user_id: int) -> dict[str, Any] | None:
+    profile = load_profiles().get(str(user_id))
+    return profile if isinstance(profile, dict) else None
+
+
+def save_profile(user_id: int, profile: dict[str, Any]) -> None:
+    profiles = load_profiles()
+    profiles[str(user_id)] = profile
+    save_profiles(profiles)
+
+
+async def claude_analyze(prompt: str, image_data: bytes | None = None, mime: str = "image/jpeg") -> str:
+    content: list[dict[str, Any]] = []
     if image_data:
-        content.append({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": mime,
-                "data": base64.b64encode(image_data).decode()
-            }
-        })
-    content.append({"type": "text", "text": prompt})
-
-    async with httpx.AsyncClient(timeout=60) as client:
-        r = await client.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": ANTHROPIC_KEY,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json"
-            },
-            json={
-                "model": "claude-opus-4-5",
-                "max_tokens": 1024,
-                "messages": [{"role": "user", "content": content}]
+        content.append(
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": mime,
+                    "data": base64.b64encode(image_data).decode(),
+                },
             }
         )
-        r.raise_for_status()
-        return r.json()["content"][0]["text"]
+    content.append({"type": "text", "text": prompt})
+
+    config = get_config()
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={
+                "x-api-key": config.anthropic_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+            json={
+                "model": config.ai_model,
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": content}],
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+        return payload["content"][0]["text"]
+
+
+async def send_analysis_reply(message, text: str) -> None:
+    try:
+        await message.edit_text(text, parse_mode=ParseMode.MARKDOWN)
+    except BadRequest as exc:
+        logger.warning("Markdown rendering failed, sending plain text: %s", exc)
+        await message.edit_text(text)
+
 
 # ── /start ─────────────────────────────────────────────────────────
 
-async def start(update, context):
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    del context
     profile = get_profile(update.effective_user.id)
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📸 Анализ по фото", callback_data="mode_photo"),
-         InlineKeyboardButton("✍️ По названию", callback_data="mode_text")],
+        [
+            InlineKeyboardButton("📸 Анализ по фото", callback_data="mode_photo"),
+            InlineKeyboardButton("✍️ По названию", callback_data="mode_text"),
+        ],
         [InlineKeyboardButton("👤 Мой профиль здоровья", callback_data="my_profile")],
     ])
-    name = f", {profile['name']}" if profile and profile.get('name') else ""
+    name = f", {profile['name']}" if profile and profile.get("name") else ""
     await update.message.reply_text(
         f"🔍 *Анализатор продуктов*{name}\n\n"
         "Отправь фото этикетки или напиши название продукта — "
         "разберу состав, найду вредные добавки и скажу можно ли есть.\n\n"
         "Просто пришли фото 📸 или напиши название продукта.",
-        parse_mode="Markdown",
-        reply_markup=kb
+        parse_mode=ParseMode.MARKDOWN,
+        reply_markup=kb,
     )
+
 
 # ── Анализ фото ────────────────────────────────────────────────────
 
-async def handle_photo(update, context):
+async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    del context
     msg = await update.message.reply_text("🔍 Анализирую состав...")
     photo = update.message.photo[-1]
     file = await photo.get_file()
@@ -117,16 +211,24 @@ async def handle_photo(update, context):
 
     try:
         result = await claude_analyze(prompt, bytes(data))
-        await msg.edit_text(result, parse_mode="Markdown")
-    except Exception as e:
-        logger.error(f"Claude error: {e}")
+        await send_analysis_reply(msg, result)
+    except httpx.HTTPStatusError as exc:
+        logger.error("Anthropic API returned %s: %s", exc.response.status_code, exc.response.text)
+        await msg.edit_text("❌ Сервис анализа временно недоступен. Попробуй ещё раз чуть позже.")
+    except httpx.HTTPError as exc:
+        logger.error("Anthropic request failed: %s", exc)
+        await msg.edit_text("❌ Не удалось связаться с сервисом анализа. Попробуй ещё раз.")
+    except Exception:
+        logger.exception("Unexpected photo analysis failure")
         await msg.edit_text("❌ Не удалось проанализировать. Попробуй прислать этикетку крупнее.")
+
 
 # ── Анализ текста ──────────────────────────────────────────────────
 
-async def handle_text_message(update, context):
-    text = update.message.text
-    if text.startswith("/"):
+async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    del context
+    text = (update.message.text or "").strip()
+    if not text or text.startswith("/"):
         return
 
     msg = await update.message.reply_text("🔍 Ищу информацию о продукте...")
@@ -159,58 +261,76 @@ async def handle_text_message(update, context):
 
     try:
         result = await claude_analyze(prompt)
-        await msg.edit_text(result, parse_mode="Markdown")
-    except Exception as e:
-        logger.error(f"Claude error: {e}")
+        await send_analysis_reply(msg, result)
+    except httpx.HTTPStatusError as exc:
+        logger.error("Anthropic API returned %s: %s", exc.response.status_code, exc.response.text)
+        await msg.edit_text("❌ Сервис анализа временно недоступен. Попробуй ещё раз чуть позже.")
+    except httpx.HTTPError as exc:
+        logger.error("Anthropic request failed: %s", exc)
+        await msg.edit_text("❌ Не удалось связаться с сервисом анализа. Попробуй ещё раз.")
+    except Exception:
+        logger.exception("Unexpected text analysis failure")
         await msg.edit_text("❌ Ошибка анализа. Попробуй ещё раз.")
 
-def _profile_to_text(profile):
+
+def _profile_to_text(profile: dict[str, Any] | None) -> str:
     if not profile:
         return ""
-    parts = [f"Профиль пользователя:"]
-    if profile.get("name"): parts.append(f"- Имя: {profile['name']}")
-    if profile.get("age"): parts.append(f"- Возраст: {profile['age']}")
-    if profile.get("goals"): parts.append(f"- Цели: {', '.join(profile['goals'])}")
-    if profile.get("allergies"): parts.append(f"- Аллергии: {profile['allergies']}")
-    if profile.get("conditions"): parts.append(f"- Состояние здоровья: {profile['conditions']}")
+    parts = ["Профиль пользователя:"]
+    if profile.get("name"):
+        parts.append(f"- Имя: {profile['name']}")
+    if profile.get("age"):
+        parts.append(f"- Возраст: {profile['age']}")
+    if profile.get("goals"):
+        parts.append(f"- Цели: {', '.join(profile['goals'])}")
+    if profile.get("allergies"):
+        parts.append(f"- Аллергии: {profile['allergies']}")
+    if profile.get("conditions"):
+        parts.append(f"- Состояние здоровья: {profile['conditions']}")
     return "\n".join(parts)
+
 
 # ── Профиль ────────────────────────────────────────────────────────
 
-async def button_handler(update, context):
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     await q.answer()
 
     if q.data == "my_profile":
         profile = get_profile(update.effective_user.id)
         if profile:
-            text = f"👤 *Твой профиль:*\n\n"
-            if profile.get("name"): text += f"Имя: {profile['name']}\n"
-            if profile.get("age"): text += f"Возраст: {profile['age']}\n"
-            if profile.get("goals"): text += f"Цели: {', '.join(profile['goals'])}\n"
-            if profile.get("allergies"): text += f"Аллергии: {profile['allergies']}\n"
-            if profile.get("conditions"): text += f"Здоровье: {profile['conditions']}\n"
-            kb = InlineKeyboardMarkup([[
-                InlineKeyboardButton("✏️ Изменить профиль", callback_data="setup_profile")
-            ]])
-            await q.message.reply_text(text, parse_mode="Markdown", reply_markup=kb)
+            text = "👤 *Твой профиль:*\n\n"
+            if profile.get("name"):
+                text += f"Имя: {profile['name']}\n"
+            if profile.get("age"):
+                text += f"Возраст: {profile['age']}\n"
+            if profile.get("goals"):
+                text += f"Цели: {', '.join(profile['goals'])}\n"
+            if profile.get("allergies"):
+                text += f"Аллергии: {profile['allergies']}\n"
+            if profile.get("conditions"):
+                text += f"Здоровье: {profile['conditions']}\n"
+            kb = InlineKeyboardMarkup(
+                [[InlineKeyboardButton("✏️ Изменить профиль", callback_data="setup_profile")]]
+            )
+            await q.message.reply_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=kb)
         else:
-            kb = InlineKeyboardMarkup([[
-                InlineKeyboardButton("✅ Создать профиль", callback_data="setup_profile")
-            ]])
+            kb = InlineKeyboardMarkup(
+                [[InlineKeyboardButton("✅ Создать профиль", callback_data="setup_profile")]]
+            )
             await q.message.reply_text(
                 "👤 *Профиль не заполнен*\n\n"
                 "Заполни профиль — и бот будет учитывать твоё здоровье при анализе продуктов.\n"
                 "Аллергии, диабет, цели питания — всё учтёт.",
-                parse_mode="Markdown",
-                reply_markup=kb
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=kb,
             )
 
     elif q.data == "setup_profile":
         context.user_data["new_profile"] = {}
         await q.message.reply_text(
             "👤 *Создаём профиль здоровья*\n\nКак тебя зовут? (или напиши 'пропустить')",
-            parse_mode="Markdown"
+            parse_mode=ParseMode.MARKDOWN,
         )
         return ASK_NAME
 
@@ -221,21 +341,24 @@ async def button_handler(update, context):
 
     return ConversationHandler.END
 
-async def ask_name(update, context):
-    text = update.message.text
-    if text.lower() != "пропустить":
+
+async def ask_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.message.text or "").strip()
+    if text and text.lower() != "пропустить":
         context.user_data["new_profile"]["name"] = text
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(g, callback_data=f"goal_{g}")] for g in GOALS
-    ] + [[InlineKeyboardButton("➡️ Пропустить", callback_data="goal_skip")]])
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(g, callback_data=f"goal_{g}")] for g in GOALS]
+        + [[InlineKeyboardButton("➡️ Пропустить", callback_data="goal_skip")]]
+    )
     await update.message.reply_text(
         "🎯 Выбери цель питания (можно несколько — нажимай по очереди):",
-        reply_markup=kb
+        reply_markup=kb,
     )
     context.user_data["new_profile"]["goals"] = []
     return ASK_GOALS
 
-async def goal_callback(update, context):
+
+async def goal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     await q.answer()
     if q.data == "goal_skip":
@@ -246,14 +369,16 @@ async def goal_callback(update, context):
     if goal not in goals:
         goals.append(goal)
         context.user_data["new_profile"]["goals"] = goals
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(g + (" ✓" if g in goals else ""), callback_data=f"goal_{g}")] for g in GOALS
-    ] + [[InlineKeyboardButton("✅ Готово", callback_data="goal_skip")]])
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(g + (" ✓" if g in goals else ""), callback_data=f"goal_{g}")] for g in GOALS]
+        + [[InlineKeyboardButton("✅ Готово", callback_data="goal_skip")]]
+    )
     await q.message.edit_reply_markup(reply_markup=kb)
     return ASK_GOALS
 
-async def ask_allergies(update, context):
-    text = update.message.text
+
+async def ask_allergies(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.message.text or "").strip()
     if text.lower() not in ["нет", "no", "-"]:
         context.user_data["new_profile"]["allergies"] = text
     await update.message.reply_text(
@@ -261,8 +386,9 @@ async def ask_allergies(update, context):
     )
     return ASK_CONDITIONS
 
-async def ask_conditions(update, context):
-    text = update.message.text
+
+async def ask_conditions(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = (update.message.text or "").strip()
     if text.lower() not in ["нет", "no", "-"]:
         context.user_data["new_profile"]["conditions"] = text
     profile = context.user_data.get("new_profile", {})
@@ -271,12 +397,18 @@ async def ask_conditions(update, context):
         "✅ *Профиль сохранён!*\n\n"
         "Теперь присылай фото этикетки или название продукта — "
         "буду учитывать твоё здоровье при анализе. 🔍",
-        parse_mode="Markdown"
+        parse_mode=ParseMode.MARKDOWN,
     )
     return ConversationHandler.END
 
-def main():
-    app = Application.builder().token(BOT_TOKEN).build()
+
+def main() -> None:
+    config = get_config()
+    errors = validate_config(config)
+    if errors:
+        raise SystemExit("Configuration error: " + "; ".join(errors))
+
+    app = Application.builder().token(config.bot_token).build()
 
     conv = ConversationHandler(
         entry_points=[
@@ -299,6 +431,7 @@ def main():
 
     logger.info("🔍 Food Bot запущен")
     app.run_polling()
+
 
 if __name__ == "__main__":
     main()
